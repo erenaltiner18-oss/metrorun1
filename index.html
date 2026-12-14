@@ -1,0 +1,859 @@
+
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>METRO RUSH 3D</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;overflow:hidden;background:#101827;font-family:Arial,sans-serif;touch-action:none}
+canvas{display:block}
+#ui{position:fixed;inset:0;pointer-events:none;color:white}
+#top{display:flex;justify-content:space-between;padding:18px;gap:10px}
+.stat{background:#101827bb;border:1px solid #ffffff35;border-radius:13px;padding:10px 15px;text-align:center;min-width:90px;backdrop-filter:blur(8px)}
+.stat small{display:block;color:#aab9d0;font-size:11px}
+.stat b{font-size:21px}
+#pause{pointer-events:auto;border:0;border-radius:12px;background:#ffffff25;color:white;padding:10px 15px;font-size:20px}
+#screen{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:#07101dcc;pointer-events:auto}
+.panel{width:min(88%,390px);padding:30px 22px;text-align:center;background:#18263beF;border:1px solid #ffffff35;border-radius:24px;box-shadow:0 15px 60px #0008}
+h1{font-size:34px;margin:0 0 8px;color:#ffcf43}
+.panel p{color:#d1dced;line-height:1.6}
+button.play{background:linear-gradient(120deg,#ffb52e,#ff6b35);color:#251509;font-weight:bold;border:0;border-radius:14px;padding:15px 28px;font-size:18px;margin-top:12px;cursor:pointer}
+#hint{position:absolute;bottom:20px;width:100%;text-align:center;color:#ffffff9c;font-size:12px}
+#mobilePause{display:none}
+</style>
+</head>
+<body>
+<div id="ui">
+ <div id="top">
+  <div class="stat"><small>SKOR</small><b id="score">0</b></div>
+  <div class="stat"><small>EN İYİ</small><b id="best">0</b></div>
+  <div class="stat"><small>ALTIN</small><b id="coins">0</b></div>
+  <button id="pause">Ⅱ</button>
+ </div>
+ <div id="screen">
+  <div class="panel">
+   <h1 id="title">METRO RUSH 3D</h1>
+   <p id="description">Trenlerden kaç, altınları topla ve mümkün olduğunca uzun süre koş!</p>
+   <p>⬅ ➡ Şerit değiştir<br>⬆ Zıpla<br>⬇ Kay</p>
+   <button class="play" id="start">OYUNA BAŞLA</button>
+  </div>
+ </div>
+ <div id="hint">KLAVYE: WASD / OK TUŞLARI • TELEFON: KAYDIR</div>
+</div>
+
+<script src="three.min.js"></script>
+<script>
+"use strict";
+
+// ==============================
+// TEMEL AYARLAR
+// ==============================
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x91c9ed);
+scene.fog = new THREE.Fog(0x91c9ed, 35, 155);
+
+const camera = new THREE.PerspectiveCamera(
+  65, window.innerWidth/window.innerHeight, 0.1, 250
+);
+camera.position.set(0,5.2,10);
+camera.lookAt(0,1,-8);
+
+const renderer = new THREE.WebGLRenderer({
+  antialias:true,
+  powerPreference:"high-performance"
+});
+renderer.setSize(window.innerWidth,window.innerHeight);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio,1.7));
+renderer.shadowMap.enabled=true;
+renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+renderer.outputColorSpace=THREE.SRGBColorSpace;
+document.body.appendChild(renderer.domElement);
+
+scene.add(new THREE.HemisphereLight(0xffffff,0x596070,2));
+
+const sun = new THREE.DirectionalLight(0xffffff,2.3);
+sun.position.set(-8,16,8);
+sun.castShadow=true;
+sun.shadow.mapSize.set(1024,1024);
+sun.shadow.camera.left=-20;
+sun.shadow.camera.right=20;
+sun.shadow.camera.top=25;
+sun.shadow.camera.bottom=-25;
+scene.add(sun);
+
+const clock = new THREE.Clock();
+const lanes=[-2.5,0,2.5];
+const playerSpeed=17;
+
+let running=false;
+let paused=false;
+let gameOver=false;
+let score=0;
+let gold=0;
+let distance=0;
+let speed=playerSpeed;
+let spawnTimer=0;
+let coinTimer=0;
+let currentLane=1;
+let jumpVelocity=0;
+let jumpY=0;
+let sliding=0;
+let best=Number(localStorage.getItem("metroBest")||0);
+
+const $=id=>document.getElementById(id);
+$("best").textContent=best;
+
+// ==============================
+// MATERYALLER
+// ==============================
+
+const mat=(color,roughness=.65,metalness=0)=>new THREE.MeshStandardMaterial({
+ color,roughness,metalness
+});
+
+const materials={
+ road:mat(0x303640),
+ rail:mat(0x777e89,.4,.8),
+ sleeper:mat(0x795d47),
+ gold:new THREE.MeshStandardMaterial({
+  color:0xffc928,metalness:.95,roughness:.18
+ }),
+ goldEdge:new THREE.MeshStandardMaterial({
+  color:0xffef91,metalness:.9,roughness:.2
+ }),
+ red:mat(0xd82d32),
+ white:mat(0xffffff),
+ blue:mat(0x2477c9),
+ dark:mat(0x202a39),
+ glass:mat(0x8ad9ff,.18,.3),
+ skin:mat(0xffbd87),
+ hoodie:mat(0x17a5d1),
+ pants:mat(0x263d79),
+ shoes:mat(0xeeeeee),
+ black:mat(0x11151c),
+ window:mat(0x7ec5e9,.2,.2),
+ building1:mat(0x7b8999),
+ building2:mat(0x987e75),
+ building3:mat(0x657b82)
+};
+
+// ==============================
+// GEOMETRİ YARDIMCILARI
+// ==============================
+
+function box(w,h,d,material,x=0,y=0,z=0,parent=scene){
+ const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),material);
+ m.position.set(x,y,z);
+ m.castShadow=true;
+ m.receiveShadow=true;
+ parent.add(m);
+ return m;
+}
+
+function sphere(r,material,x,y,z,parent){
+ const m=new THREE.Mesh(
+  new THREE.SphereGeometry(r,12,10),material
+ );
+ m.position.set(x,y,z);
+ m.castShadow=true;
+ parent.add(m);
+ return m;
+}
+
+function cylinder(rt,rb,h,material,x,y,z,parent,segments=12){
+ const m=new THREE.Mesh(
+  new THREE.CylinderGeometry(rt,rb,h,segments),material
+ );
+ m.position.set(x,y,z);
+ m.castShadow=true;
+ parent.add(m);
+ return m;
+}
+
+// ==============================
+// PROCEDURAL KARAKTER
+// ==============================
+
+const player=new THREE.Group();
+scene.add(player);
+
+const torso=new THREE.Group();
+player.add(torso);
+
+box(.72,.9,.42,materials.hoodie,0,1.25,0,torso);
+box(.76,.15,.45,materials.dark,0,.84,0,torso);
+
+// Kapüşon
+const hood=new THREE.Mesh(
+ new THREE.SphereGeometry(.42,16,12),
+ materials.blue
+);
+hood.position.set(0,1.85,-.08);
+hood.castShadow=true;
+torso.add(hood);
+
+// Kafa
+const head=new THREE.Group();
+torso.add(head);
+sphere(.31,materials.skin,0,2.02,.17,head);
+
+// Saç
+sphere(.32,mat(0x28202a),0,2.22,.08,head);
+
+// Şapka
+cylinder(.29,.29,.13,materials.red,0,2.46,.05,head);
+box(.47,.07,.28,materials.red,0,2.39,.25,head);
+
+// Gözler
+sphere(.035,materials.black,-.11,2.05,.45,head);
+sphere(.035,materials.black,.11,2.05,.45,head);
+
+// Sırt çantası
+box(.53,.65,.23,materials.red,0,1.35,-.32,torso);
+box(.35,.16,.06,materials.white,0,1.3,-.45,torso);
+
+// Kollar
+const arms=[];
+for(let side of [-1,1]){
+ const pivot=new THREE.Group();
+ pivot.position.set(side*.46,1.55,0);
+ torso.add(pivot);
+ cylinder(.14,.12,.57,materials.hoodie,0,-.27,0,pivot);
+ sphere(.13,materials.skin,0,-.58,.02,pivot);
+ arms.push(pivot);
+}
+
+// Bacaklar
+const legs=[];
+for(let side of [-1,1]){
+ const pivot=new THREE.Group();
+ pivot.position.set(side*.2,.86,0);
+ player.add(pivot);
+ cylinder(.15,.13,.58,materials.pants,0,-.28,0,pivot);
+ box(.3,.16,.42,materials.shoes,0,-.57,.12,pivot);
+ legs.push(pivot);
+}
+
+// ==============================
+// ZEMİN VE RAYLAR
+// ==============================
+
+const ground=box(12,.3,180,materials.road,0,-.35,-70);
+const railGroup=new THREE.Group();
+scene.add(railGroup);
+
+for(let lane=0;lane<3;lane++){
+ const x=lanes[lane];
+ box(.12,.12,180,materials.rail,x-.65,-.13,-70,railGroup);
+ box(.12,.12,180,materials.rail,x+.65,-.13,-70,railGroup);
+}
+
+const sleepers=[];
+for(let i=0;i<55;i++){
+ const s=box(7,.12,.28,materials.sleeper,0,-.19,-i*3);
+ sleepers.push(s);
+}
+
+// ==============================
+// YAN BİNALAR
+// ==============================
+
+const buildings=[];
+const buildingMats=[
+ materials.building1,materials.building2,materials.building3
+];
+
+for(let side of [-1,1]){
+ for(let i=0;i<16;i++){
+  const group=new THREE.Group();
+  const w=3+Math.random()*2;
+  const h=5+Math.random()*13;
+  const d=5+Math.random()*4;
+  const bm=buildingMats[Math.floor(Math.random()*3)];
+  box(w,h,d,bm,0,h/2,0,group);
+
+  for(let y=1;y<h-1;y+=1.5){
+   for(let x=-w/2+.6;x<w/2-.3;x+=.9){
+    box(.35,.55,.04,materials.window,x,y,d/2+.025,group);
+   }
+  }
+
+  group.position.set(side*(7+Math.random()*2),0,-i*11-8);
+  scene.add(group);
+  buildings.push(group);
+ }
+}
+
+// ==============================
+// ALTIN SİKKE MODELİ
+// ==============================
+
+function createCoin(){
+ const g=new THREE.Group();
+
+ const disc=new THREE.Mesh(
+  new THREE.CylinderGeometry(.42,.42,.13,24),
+  materials.gold
+ );
+ disc.rotation.x=Math.PI/2;
+ disc.castShadow=true;
+ g.add(disc);
+
+ const ring=new THREE.Mesh(
+  new THREE.TorusGeometry(.34,.055,8,24),
+  materials.goldEdge
+ );
+ g.add(ring);
+
+ // Ortadaki yıldız
+ const starShape=new THREE.Shape();
+ for(let i=0;i<10;i++){
+  const a=i*Math.PI/5-Math.PI/2;
+  const r=i%2===0?.22:.1;
+  const x=Math.cos(a)*r;
+  const y=Math.sin(a)*r;
+  if(i===0)starShape.moveTo(x,y);
+  else starShape.lineTo(x,y);
+ }
+ starShape.closePath();
+
+ const star=new THREE.Mesh(
+  new THREE.ExtrudeGeometry(starShape,{
+   depth:.035,bevelEnabled:true,bevelSegments:2,
+   bevelSize:.025,bevelThickness:.02
+  }),
+  materials.goldEdge
+ );
+ star.position.set(0,0,.075);
+ g.add(star);
+
+ return g;
+}
+
+// ==============================
+// PARÇACIK HAVUZU
+// ==============================
+
+const particles=[];
+for(let i=0;i<80;i++){
+ const p=new THREE.Mesh(
+  new THREE.SphereGeometry(.045,6,6),
+  materials.goldEdge
+ );
+ p.visible=false;
+ scene.add(p);
+ particles.push({
+  mesh:p,life:0,velocity:new THREE.Vector3()
+ });
+}
+
+function burst(position){
+ let count=0;
+ for(const p of particles){
+  if(p.life>0)continue;
+  p.life=.45+Math.random()*.35;
+  p.mesh.position.copy(position);
+  p.mesh.visible=true;
+  p.velocity.set(
+   (Math.random()-.5)*7,
+   Math.random()*7,
+   (Math.random()-.5)*7
+  );
+  if(++count>=12)break;
+ }
+}
+
+// ==============================
+// NESNE HAVUZU
+// ==============================
+
+const obstaclePool=[];
+const coinPool=[];
+
+function createObstacle(type){
+ const group=new THREE.Group();
+
+ if(type==="train"){
+  const body=box(2.15,3.8,9,materials.blue,0,1.95,0,group);
+  box(2.2,.3,9,materials.white,0,3.75,0,group);
+  box(2.2,.2,9,materials.red,0,.2,0,group);
+
+  // Pencereler
+  for(let z=-3.5;z<=3.5;z+=1.5){
+   box(1.65,.85,.08,materials.glass,0,2.8,z,group);
+   box(.08,1,.12,materials.white,0,2.8,z,group);
+  }
+
+  // Ön farlar
+  for(let x of [-.7,.7]){
+   const lamp=box(.35,.28,.1,materials.gold,x,.8,4.56,group);
+   lamp.material=mat(0xfff2a0,.2);
+  }
+
+  // Tekerlekler
+  for(let z of [-3.4,3.4]){
+   for(let x of [-1.1,1.1]){
+    cylinder(.28,.28,.2,materials.dark,x,.15,z,group,12);
+   }
+  }
+
+ }else if(type==="barrier"){
+  box(2,.22,.2,materials.white,0,1.05,0,group);
+  for(let x=-.8;x<=.8;x+=.4){
+   const stripe=box(.18,.24,.22,materials.red,x,1.05,.02,group);
+   stripe.rotation.z=.4;
+  }
+  box(.18,1.1,.18,materials.dark,-.85,.5,0,group);
+  box(.18,1.1,.18,materials.dark,.85,.5,0,group);
+
+ }else{
+  box(1.8,.65,1.1,materials.red,0,.4,0,group);
+  box(1.9,.1,1.2,materials.white,0,.75,0,group);
+ }
+
+ scene.add(group);
+ group.visible=false;
+
+ return {group,type,active:false,lane:0,z:0};
+}
+
+for(let i=0;i<24;i++){
+ obstaclePool.push(createObstacle("train"));
+ obstaclePool.push(createObstacle("barrier"));
+ obstaclePool.push(createObstacle("block"));
+}
+
+for(let i=0;i<45;i++){
+ const mesh=createCoin();
+ scene.add(mesh);
+ mesh.visible=false;
+ coinPool.push({mesh,active:false,lane:0,z:0});
+}
+
+function getObstacle(type,lane,z){
+ let o=obstaclePool.find(v=>!v.active&&v.type===type);
+ if(!o)return null;
+ o.active=true;
+ o.lane=lane;
+ o.z=z;
+ o.group.position.set(lanes[lane],0,z);
+ o.group.visible=true;
+ return o;
+}
+
+function getCoin(lane,z){
+ let c=coinPool.find(v=>!v.active);
+ if(!c)return null;
+ c.active=true;
+ c.lane=lane;
+ c.z=z;
+ c.mesh.position.set(lanes[lane],1.3,z);
+ c.mesh.visible=true;
+ return c;
+}
+
+function releaseObstacle(o){
+ o.active=false;
+ o.group.visible=false;
+}
+function releaseCoin(c){
+ c.active=false;
+ c.mesh.visible=false;
+}
+
+// ==============================
+// PARKUR OLUŞTURMA
+// ==============================
+
+function spawnPattern(){
+ const z=-105;
+ const safeLane=Math.floor(Math.random()*3);
+
+ // Bir veya iki şeritte engel oluştur.
+ for(let lane=0;lane<3;lane++){
+  if(lane===safeLane)continue;
+
+  const r=Math.random();
+  const type=r<.48?"train":r<.75?"barrier":"block";
+  getObstacle(type,lane,z+Math.random()*3);
+ }
+
+ // Güvenli şeritte altın dizisi
+ for(let i=0;i<5;i++){
+  getCoin(safeLane,z-2-i*1.6);
+ }
+}
+
+function spawnCoinLine(){
+ const lane=Math.floor(Math.random()*3);
+ for(let i=0;i<6;i++){
+  getCoin(lane,-90-i*1.5);
+ }
+}
+
+// ==============================
+// KARAKTER HAREKETLERİ
+// ==============================
+
+function changeLane(direction){
+ if(!running||paused||gameOver)return;
+ currentLane=Math.max(0,Math.min(2,currentLane+direction));
+}
+
+function jump(){
+ if(!running||paused||gameOver)return;
+ if(jumpY<=.02&&sliding<=0){
+  jumpVelocity=8.2;
+ }
+}
+
+function slide(){
+ if(!running||paused||gameOver)return;
+ if(jumpY<.3)sliding=.7;
+}
+
+function updatePlayer(dt){
+ player.position.x=THREE.MathUtils.lerp(
+  player.position.x,lanes[currentLane],Math.min(1,dt*13)
+ );
+
+ if(jumpY>0||jumpVelocity>0){
+  jumpVelocity-=21*dt;
+  jumpY+=jumpVelocity*dt;
+  if(jumpY<0){
+   jumpY=0;
+   jumpVelocity=0;
+  }
+ }
+
+ sliding=Math.max(0,sliding-dt);
+
+ player.position.y=jumpY;
+
+ const t=performance.now()*.001;
+ const runningAnim=running&&!paused?Math.sin(t*13):0;
+
+ for(let i=0;i<2;i++){
+  legs[i].rotation.x=runningAnim*(i===0?1:-1)*.65;
+  arms[i].rotation.x=-runningAnim*(i===0?1:-1)*.65;
+ }
+
+ torso.rotation.z=THREE.MathUtils.lerp(
+  torso.rotation.z,
+  (lanes[currentLane]-player.position.x)*.08,
+  dt*8
+ );
+
+ torso.position.y=sliding>0?-.48:Math.abs(runningAnim)*.035;
+ torso.scale.y=sliding>0?.65:1;
+ head.rotation.x=sliding>0?.15:0;
+}
+
+// ==============================
+// ÇARPIŞMA KONTROLLERİ
+// ==============================
+
+function collision(){
+ const px=player.position.x;
+
+ for(const o of obstaclePool){
+  if(!o.active)continue;
+
+  const dz=Math.abs(o.z);
+  const dx=Math.abs(lanes[o.lane]-px);
+
+  if(dx>1.15||dz>1.1)continue;
+
+  if(o.type==="train"){
+   // Trenler zıplayarak geçilemez!
+   return true;
+  }
+
+  if(o.type==="barrier"){
+   // Bariyerin altından kayarak geçilebilir.
+   if(sliding<=.08)return true;
+  }
+
+  if(o.type==="block"){
+   // Alçak engelin üzerinden zıplanabilir.
+   if(jumpY<.8)return true;
+  }
+ }
+
+ return false;
+}
+
+// ==============================
+// SKOR VE OYUN DURUMU
+// ==============================
+
+function updateUI(){
+ $("score").textContent=Math.floor(score);
+ $("coins").textContent=gold;
+ $("best").textContent=best;
+}
+
+function endGame(){
+ running=false;
+ gameOver=true;
+
+ best=Math.max(best,Math.floor(score));
+ localStorage.setItem("metroBest",best);
+ updateUI();
+
+ $("title").textContent="GAME OVER";
+ $("description").innerHTML=
+  "Skorun: <b>"+Math.floor(score)+
+  "</b><br>Topladığın altın: <b>"+gold+
+  "</b><br>Yeni bir rekor kırmaya hazır mısın?";
+ $("start").textContent="TEKRAR OYNA";
+ $("screen").style.display="flex";
+}
+
+function startGame(){
+ score=0;
+ gold=0;
+ distance=0;
+ speed=playerSpeed;
+ spawnTimer=0;
+ coinTimer=0;
+ currentLane=1;
+ jumpY=0;
+ jumpVelocity=0;
+ sliding=0;
+
+ player.position.set(0,0,0);
+ player.rotation.set(0,0,0);
+ torso.rotation.set(0,0,0);
+ torso.scale.set(1,1,1);
+
+ for(const o of obstaclePool)releaseObstacle(o);
+ for(const c of coinPool)releaseCoin(c);
+
+ for(const p of particles){
+  p.life=0;
+  p.mesh.visible=false;
+ }
+
+ $("screen").style.display="none";
+ gameOver=false;
+ paused=false;
+ running=true;
+ $("pause").textContent="Ⅱ";
+ clock.getDelta();
+}
+
+// ==============================
+// OYUN GÜNCELLEMESİ
+// ==============================
+
+function updateWorld(dt){
+ if(!running||paused)return;
+
+ // Delta time ile hız ve skor
+ distance+=speed*dt;
+ score+=speed*dt*.7;
+ speed=Math.min(30,playerSpeed+distance*.012);
+
+ // Parkur üretimi
+ spawnTimer+=dt;
+ coinTimer+=dt;
+
+ const spawnInterval=Math.max(.62,1.05-distance*.00012);
+
+ if(spawnTimer>=spawnInterval){
+  spawnTimer=0;
+  spawnPattern();
+ }
+
+ if(coinTimer>3){
+  coinTimer=0;
+  spawnCoinLine();
+ }
+
+ updatePlayer(dt);
+
+ // Engeller
+ for(const o of obstaclePool){
+  if(!o.active)continue;
+  o.z+=speed*dt;
+  o.group.position.z=o.z;
+  if(o.z>12)releaseObstacle(o);
+ }
+
+ // Altınlar
+ for(const c of coinPool){
+  if(!c.active)continue;
+  c.z+=speed*dt;
+  c.mesh.position.z=c.z;
+  c.mesh.rotation.y+=dt*3.5;
+
+  const dx=Math.abs(player.position.x-lanes[c.lane]);
+  const dz=Math.abs(c.z);
+
+  if(dx<.9&&dz<1.05){
+   gold++;
+   score+=25;
+   burst(c.mesh.position);
+   releaseCoin(c);
+  }else if(c.z>12){
+   releaseCoin(c);
+  }
+ }
+
+ // Tren ve engel çarpışmaları
+ if(collision()){
+  endGame();
+ }
+
+ // Ray traversleri
+ for(const s of sleepers){
+  s.position.z+=speed*dt;
+  if(s.position.z>12)s.position.z-=165;
+ }
+
+ // Binalar
+ for(const b of buildings){
+  b.position.z+=speed*dt;
+  if(b.position.z>15)b.position.z-=176;
+ }
+
+ // Parçacıklar
+ for(const p of particles){
+  if(p.life<=0)continue;
+  p.life-=dt;
+  p.velocity.y-=12*dt;
+  p.mesh.position.addScaledVector(p.velocity,dt);
+  p.mesh.visible=p.life>0;
+ }
+
+ updateUI();
+}
+
+// ==============================
+// KAMERA
+// ==============================
+
+function updateCamera(dt){
+ const targetX=player.position.x*.18;
+ camera.position.x=THREE.MathUtils.lerp(camera.position.x,targetX,dt*3);
+ camera.position.y=THREE.MathUtils.lerp(
+  camera.position.y,5.2+jumpY*.12,dt*4
+ );
+ camera.lookAt(player.position.x*.12,1.4,-8);
+}
+
+// ==============================
+// KLAVYE KONTROLLERİ
+// ==============================
+
+window.addEventListener("keydown",e=>{
+ const key=e.key.toLowerCase();
+
+ if(["arrowup","arrowdown","arrowleft","arrowright"," "].includes(key)){
+  e.preventDefault();
+ }
+
+ if(key==="arrowleft"||key==="a")changeLane(-1);
+ if(key==="arrowright"||key==="d")changeLane(1);
+ if(key==="arrowup"||key==="w"||key===" ")jump();
+ if(key==="arrowdown"||key==="s")slide();
+
+ if(key==="escape"||key==="p")togglePause();
+});
+
+// ==============================
+// MOBİL SWIPE KONTROLÜ
+// ==============================
+
+let touchStartX=0;
+let touchStartY=0;
+
+renderer.domElement.addEventListener("touchstart",e=>{
+ const t=e.changedTouches[0];
+ touchStartX=t.clientX;
+ touchStartY=t.clientY;
+},{passive:true});
+
+renderer.domElement.addEventListener("touchend",e=>{
+ if(!running||paused)return;
+ const t=e.changedTouches[0];
+ const dx=t.clientX-touchStartX;
+ const dy=t.clientY-touchStartY;
+
+ if(Math.max(Math.abs(dx),Math.abs(dy))<25)return;
+
+ if(Math.abs(dx)>Math.abs(dy)){
+  changeLane(dx>0?1:-1);
+ }else{
+  if(dy<0)jump();
+  else slide();
+ }
+},{passive:true});
+
+// ==============================
+// MENÜ VE DURAKLATMA
+// ==============================
+
+function togglePause(){
+ if(gameOver||!running)return;
+ paused=!paused;
+ $("pause").textContent=paused?"▶":"Ⅱ";
+
+ if(paused){
+  $("title").textContent="DURAKLATILDI";
+  $("description").textContent="Devam etmeye hazır olduğunda butona bas.";
+  $("start").textContent="DEVAM ET";
+  $("screen").style.display="flex";
+ }else{
+  $("screen").style.display="none";
+  clock.getDelta();
+ }
+}
+
+$("pause").addEventListener("click",togglePause);
+
+$("start").addEventListener("click",()=>{
+ if(paused&&!gameOver){
+  paused=false;
+  $("screen").style.display="none";
+  $("pause").textContent="Ⅱ";
+  clock.getDelta();
+ }else{
+  startGame();
+ }
+});
+
+// ==============================
+// PENCERE BOYUTU
+// ==============================
+
+window.addEventListener("resize",()=>{
+ camera.aspect=window.innerWidth/window.innerHeight;
+ camera.updateProjectionMatrix();
+ renderer.setSize(window.innerWidth,window.innerHeight);
+ renderer.setPixelRatio(Math.min(window.devicePixelRatio,1.7));
+});
+
+// ==============================
+// ANA DÖNGÜ
+// ==============================
+
+function animate(){
+ requestAnimationFrame(animate);
+
+ const dt=Math.min(clock.getDelta(),.035);
+
+ updateWorld(dt);
+ updateCamera(dt);
+
+ renderer.render(scene,camera);
+}
+
+animate();
+</script>
+</body>
+</html>
